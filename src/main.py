@@ -15,10 +15,12 @@ from positional_index import (
     calculate_document_vector_lengths,
     calculate_normalized_tfidf_matrix,
     calculate_tfidf_matrix,
-    prepare_document_vectors
+    prepare_document_vectors,
+    prepare_idf_table
 )
 
 from retrieval import (
+    build_positional_lookup,
     search_term,
     search_phrase,
     search_boolean_and,
@@ -27,6 +29,7 @@ from retrieval import (
 
 
 def create_spark_session():
+
     python_path = sys.executable
 
     spark = (
@@ -46,39 +49,53 @@ def create_spark_session():
 
 
 def load_dataset(spark):
+
     project_path = os.path.dirname(os.path.abspath(__file__))
     dataset_folder = os.path.join(project_path, "../datasets")
 
     documents = []
 
-    for filename in os.listdir(dataset_folder):
-        if filename.endswith(".txt"):
-            file_path = os.path.join(dataset_folder, filename)
+    for filename in sorted(os.listdir(dataset_folder)):
 
-            with open(file_path, "r", encoding="utf-8") as file:
+        if filename.endswith(".txt"):
+
+            file_path = os.path.join(
+                dataset_folder,
+                filename
+            )
+
+            with open(
+                file_path,
+                "r",
+                encoding="utf-8"
+            ) as file:
+
                 content = file.read().strip()
 
             documents.append((filename, content))
 
     if not documents:
-        raise ValueError("No text documents found in the dataset folder.")
+        raise ValueError(
+            "No text documents found in the dataset folder."
+        )
 
-    df = spark.createDataFrame(
+    return spark.createDataFrame(
         documents,
         ["document_id", "content"]
     )
 
-    return df.orderBy("document_id")
-
 
 def print_section(title):
+
     print("\n" + "=" * 60)
     print(title)
     print("=" * 60)
 
 
 def print_matching_documents(results):
+
     if results:
+
         print("Matching Documents:")
 
         for document in results:
@@ -91,47 +108,56 @@ def print_matching_documents(results):
 def process_query(
     query,
     search_mode,
-    positional_index,
+    positional_lookup,
     documents_df,
-    term_statistics,
+    idf_table,
     document_vectors
 ):
+
     matching_documents = []
 
     if search_mode == "1":
+
         matching_documents = search_term(
-            positional_index,
+            positional_lookup,
             query
         )
 
     elif search_mode == "2":
+
         matching_documents = search_phrase(
-            positional_index,
+            positional_lookup,
             query
         )
 
     elif search_mode == "3":
+
         terms = query.split()
 
         if len(terms) != 2:
-            print("Please enter exactly two terms for Boolean AND.")
+            print(
+                "Please enter exactly two terms for Boolean AND."
+            )
             return
 
         matching_documents = search_boolean_and(
-            positional_index,
+            positional_lookup,
             terms[0],
             terms[1]
         )
 
     elif search_mode == "4":
+
         terms = query.split()
 
         if len(terms) != 2:
-            print("Please enter exactly two terms for Boolean AND NOT.")
+            print(
+                "Please enter exactly two terms for Boolean AND NOT."
+            )
             return
 
         matching_documents = search_boolean_and_not(
-            positional_index,
+            positional_lookup,
             terms[0],
             terms[1]
         )
@@ -150,7 +176,7 @@ def process_query(
     ranking = calculate_cosine_similarity(
         query,
         documents_df,
-        term_statistics,
+        idf_table,
         document_vectors
     )
 
@@ -161,13 +187,17 @@ def process_query(
 
 
 def search_menu(
-    positional_index,
+    positional_lookup,
     documents_df,
-    term_statistics,
+    idf_table,
     document_vectors
 ):
+
     while True:
-        print_section("HEALTHCARE INFORMATION RETRIEVAL SEARCH ENGINE")
+
+        print_section(
+            "HEALTHCARE INFORMATION RETRIEVAL SEARCH ENGINE"
+        )
 
         print("1. Term Search")
         print("2. Phrase Search")
@@ -175,53 +205,70 @@ def search_menu(
         print("4. Boolean AND NOT Search")
         print("0. Exit")
 
-        search_mode = input("\nSelect Search Mode: ").strip()
+        search_mode = input(
+            "\nSelect Search Mode: "
+        ).strip()
 
         if search_mode == "0":
+
             print("\nExiting Search Engine...")
             break
 
         if search_mode not in ["1", "2", "3", "4"]:
+
             print("\nInvalid search mode. Please try again.")
             continue
 
         if search_mode == "1":
-            query = input("Enter one search term: ").strip()
+
+            query = input(
+                "Enter one search term: "
+            ).strip()
 
             if len(query.split()) != 1:
+
                 print("Please enter exactly one term.")
                 continue
 
         elif search_mode == "2":
-            query = input("Enter your phrase: ").strip()
+
+            query = input(
+                "Enter your phrase: "
+            ).strip()
 
         elif search_mode == "3":
+
             query = input(
                 "Enter two terms separated by a space: "
             ).strip()
 
         else:
+
             query = input(
                 "Enter two terms separated by a space: "
             ).strip()
 
         if not query:
+
             print("Query cannot be empty.")
             continue
 
         start_time = time.perf_counter()
 
         try:
+
             process_query(
                 query,
                 search_mode,
-                positional_index,
+                positional_lookup,
                 documents_df,
-                term_statistics,
+                idf_table,
                 document_vectors
             )
 
-            elapsed_time = time.perf_counter() - start_time
+            elapsed_time = (
+                time.perf_counter() - start_time
+            )
 
             print(
                 "\nQuery Execution Time:",
@@ -230,20 +277,24 @@ def search_menu(
             )
 
         except Exception as error:
+
             print("\nSearch Error:", error)
 
 
 def main():
+
     spark = None
 
     df = None
     positional_index = None
     term_statistics = None
     document_vectors = None
+    idf_table = None
 
     total_start = time.perf_counter()
 
     try:
+
         # 1. Spark Application
 
         print_section("1. SPARK APPLICATION")
@@ -256,7 +307,10 @@ def main():
 
         print(
             "Spark Startup Time:",
-            round(time.perf_counter() - spark_start, 2),
+            round(
+                time.perf_counter() - spark_start,
+                2
+            ),
             "seconds"
         )
 
@@ -279,7 +333,10 @@ def main():
 
         print(
             "Dataset Loading Time:",
-            round(time.perf_counter() - dataset_start, 2),
+            round(
+                time.perf_counter() - dataset_start,
+                2
+            ),
             "seconds"
         )
 
@@ -289,7 +346,9 @@ def main():
 
         index_start = time.perf_counter()
 
-        positional_index = build_positional_index(df).cache()
+        positional_index = build_positional_index(
+            df
+        ).cache()
 
         positional_index.count()
 
@@ -300,13 +359,18 @@ def main():
 
         print(
             "Index Building Time:",
-            round(time.perf_counter() - index_start, 2),
+            round(
+                time.perf_counter() - index_start,
+                2
+            ),
             "seconds"
         )
 
         # 4. TF - DF - IDF - TF-IDF
 
-        print_section("4. TF - DF - IDF - TF-IDF CALCULATIONS")
+        print_section(
+            "4. TF - DF - IDF - TF-IDF CALCULATIONS"
+        )
 
         statistics_start = time.perf_counter()
 
@@ -332,7 +396,10 @@ def main():
 
         print(
             "Statistics Calculation Time:",
-            round(time.perf_counter() - statistics_start, 2),
+            round(
+                time.perf_counter() - statistics_start,
+                2
+            ),
             "seconds"
         )
 
@@ -347,17 +414,43 @@ def main():
             df
         )
 
-        print("Document Vectors Prepared and Cached Successfully.")
+        print(
+            "Document Vectors Prepared and Cached Successfully."
+        )
 
         print(
             "Document Vectors Preparation Time:",
-            round(time.perf_counter() - vector_start, 2),
+            round(
+                time.perf_counter() - vector_start,
+                2
+            ),
             "seconds"
         )
 
-        # 6. TF-IDF Matrix
+        # 6. Prepare IDF Table Once
 
-        print_section("6. TF-IDF MATRIX")
+        print_section("6. IDF TABLE PREPARATION")
+
+        idf_start = time.perf_counter()
+
+        idf_table = prepare_idf_table(
+            term_statistics
+        )
+
+        print("IDF Table Prepared and Cached Successfully.")
+
+        print(
+            "IDF Table Preparation Time:",
+            round(
+                time.perf_counter() - idf_start,
+                2
+            ),
+            "seconds"
+        )
+
+        # 7. TF-IDF Matrix
+
+        print_section("7. TF-IDF MATRIX")
 
         tfidf_matrix = calculate_tfidf_matrix(
             term_statistics,
@@ -369,9 +462,9 @@ def main():
             truncate=False
         )
 
-        # 7. Document Vector Lengths and Normalization
+        # 8. Document Vector Lengths and Normalization
 
-        print_section("7. DOCUMENT VECTOR LENGTHS")
+        print_section("8. DOCUMENT VECTOR LENGTHS")
 
         normalization_start = time.perf_counter()
 
@@ -387,7 +480,7 @@ def main():
             truncate=False
         )
 
-        print_section("8. NORMALIZED TF-IDF MATRIX")
+        print_section("9. NORMALIZED TF-IDF MATRIX")
 
         normalized_matrix.show(
             n=100,
@@ -396,37 +489,76 @@ def main():
 
         print(
             "Normalization Calculation Time:",
-            round(time.perf_counter() - normalization_start, 2),
+            round(
+                time.perf_counter() - normalization_start,
+                2
+            ),
             "seconds"
         )
 
-        # 8. Interactive Search Engine
+        # 9. Prepare Positional Lookup Once
 
-        print_section("9. SEARCH ENGINE READY")
+        print_section("10. SEARCH INDEX PREPARATION")
+
+        lookup_start = time.perf_counter()
+
+        positional_lookup = build_positional_lookup(
+            positional_index
+        )
+
+        print("Positional Lookup Prepared Successfully.")
+
+        print(
+            "Total Indexed Terms:",
+            len(positional_lookup)
+        )
+
+        print(
+            "Lookup Preparation Time:",
+            round(
+                time.perf_counter() - lookup_start,
+                2
+            ),
+            "seconds"
+        )
+
+        # 10. Interactive Search Engine
+
+        print_section("11. SEARCH ENGINE READY")
 
         print("Dataset and index are loaded successfully.")
         print("Document vectors are prepared and cached.")
+        print("IDF table is prepared and cached.")
+        print("Positional lookup is prepared.")
         print("You can now enter your search queries.")
 
         print(
             "\nInitialization Time:",
-            round(time.perf_counter() - total_start, 2),
+            round(
+                time.perf_counter() - total_start,
+                2
+            ),
             "seconds"
         )
 
         search_menu(
-            positional_index,
+            positional_lookup,
             df,
-            term_statistics,
+            idf_table,
             document_vectors
         )
 
     except Exception as error:
+
         print("\nApplication Error:", error)
         raise
 
     finally:
+
         print_section("CLEANING UP")
+
+        if idf_table is not None:
+            idf_table.unpersist()
 
         if document_vectors is not None:
             document_vectors.unpersist()

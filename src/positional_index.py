@@ -1,5 +1,14 @@
 
+import re
+from collections import Counter
+
 from pyspark.sql import functions as F
+from pyspark.sql.types import (
+    StructType,
+    StructField,
+    StringType,
+    IntegerType
+)
 from pyspark.storagelevel import StorageLevel
 
 
@@ -79,12 +88,14 @@ def calculate_term_statistics(positional_index, total_documents):
         F.col("weighted_tf") * F.col("idf")
     )
 
-    return term_statistics.orderBy("term", "document_id")
+    return term_statistics.orderBy(
+        "term",
+        "document_id"
+    )
 
 
 def prepare_document_vectors(term_statistics, documents_df):
 
-    # Step 1: Calculate document vector lengths once
     document_norms = term_statistics.groupBy(
         "document_id"
     ).agg(
@@ -95,7 +106,6 @@ def prepare_document_vectors(term_statistics, documents_df):
         ).alias("document_norm")
     )
 
-    # Step 2: Normalize document TF-IDF weights
     document_vectors = term_statistics.select(
         "term",
         "document_id",
@@ -116,69 +126,70 @@ def prepare_document_vectors(term_statistics, documents_df):
         "term",
         "document_id",
         "normalized_document_weight"
-    ).persist(StorageLevel.MEMORY_AND_DISK)
+    ).persist(
+        StorageLevel.MEMORY_AND_DISK
+    )
 
-    # Materialize the cache so it is ready for all queries
     document_vectors.count()
 
     return document_vectors
 
 
+def prepare_idf_table(term_statistics):
+
+    idf_table = term_statistics.groupBy(
+        "term"
+    ).agg(
+        F.first("idf").alias("idf")
+    ).persist(
+        StorageLevel.MEMORY_AND_DISK
+    )
+
+    idf_table.count()
+
+    return idf_table
+
+
 def calculate_cosine_similarity(
     query,
     documents_df,
-    term_statistics,
+    idf_table,
     document_vectors
 ):
 
-    spark = term_statistics.sparkSession
+    spark = documents_df.sparkSession
 
-    # Step 1: Create Query DataFrame
-    query_df = spark.createDataFrame(
-        [(query,)],
-        ["query"]
+    # Step 1: Tokenize the query using Python
+    query_terms = re.findall(
+        r"[a-zA-Z0-9]+",
+        query.lower()
     )
 
-    # Step 2: Clean and tokenize Query
-    query_tokens = query_df.select(
-        F.explode(
-            F.split(
-                F.trim(
-                    F.regexp_replace(
-                        F.lower(F.col("query")),
-                        r"[^a-zA-Z0-9\s]",
-                        " "
-                    )
-                ),
-                r"\s+"
-            )
-        ).alias("term")
-    ).filter(
-        F.col("term") != ""
+    # Step 2: Calculate Query TF
+    query_counter = Counter(query_terms)
+
+    query_rows = [
+        (term, tf)
+        for term, tf in query_counter.items()
+    ]
+
+    query_schema = StructType([
+        StructField("term", StringType(), False),
+        StructField("tf", IntegerType(), False)
+    ])
+
+    query_tf = spark.createDataFrame(
+        query_rows,
+        schema=query_schema
     )
 
-    # Step 3: Calculate Query TF
-    query_tf = query_tokens.groupBy(
-        "term"
-    ).agg(
-        F.count("*").alias("tf")
-    )
-
-    # Step 4: Calculate Query Weighted TF
+    # Step 3: Calculate Query Weighted TF
     query_tf = query_tf.withColumn(
         "weighted_tf",
         1 + F.log10(F.col("tf"))
     )
 
-    # Step 5: Get IDF values
-    idf_table = term_statistics.select(
-        "term",
-        "idf"
-    ).dropDuplicates(
-        ["term"]
-    )
-
-    # Step 6: Calculate Query Weights
+    # Step 4: Calculate Query Weights using cached IDF
     query_weights = query_tf.join(
         F.broadcast(idf_table),
         on="term",
@@ -188,7 +199,7 @@ def calculate_cosine_similarity(
         F.col("weighted_tf") * F.col("idf")
     )
 
-    # Step 7: Calculate Query Vector Length
+    # Step 5: Calculate Query Vector Length
     query_norm = query_weights.agg(
         F.coalesce(
             F.sum(
@@ -198,7 +209,7 @@ def calculate_cosine_similarity(
         ).alias("query_norm")
     )
 
-    # Step 8: Calculate Dot Products
+    # Step 6: Calculate Dot Products
     dot_products = query_weights.alias("q").join(
         document_vectors.alias("d"),
         F.col("q.term") == F.col("d.term"),
@@ -212,10 +223,10 @@ def calculate_cosine_similarity(
         ).alias("dot_product")
     )
 
-    # Step 9: Prepare all Documents
+    # Step 7: Include all documents
     results = documents_df.select(
         "document_id"
-    ).distinct().join(
+    ).join(
         dot_products,
         on="document_id",
         how="left"
@@ -223,7 +234,7 @@ def calculate_cosine_similarity(
         query_norm
     )
 
-    # Step 10: Calculate Cosine Similarity
+    # Step 8: Handle missing dot products
     results = results.withColumn(
         "dot_product",
         F.coalesce(
@@ -232,6 +243,7 @@ def calculate_cosine_similarity(
         )
     )
 
+    # Step 9: Calculate Cosine Similarity
     results = results.withColumn(
         "cosine_similarity",
         F.when(
@@ -242,7 +254,7 @@ def calculate_cosine_similarity(
         )
     )
 
-    # Step 11: Rank Documents
+    # Step 10: Rank Documents
     return results.select(
         "document_id",
         "cosine_similarity"
@@ -274,19 +286,16 @@ def calculate_normalized_tfidf_matrix(
     documents_df
 ):
 
-    # Step 1: Calculate document vector lengths
     document_vector_lengths = calculate_document_vector_lengths(
         term_statistics
     )
 
-    # Step 2: Join TF-IDF weights with document lengths
     normalized_weights = term_statistics.join(
         document_vector_lengths,
         on="document_id",
         how="inner"
     )
 
-    # Step 3: Calculate normalized TF-IDF
     normalized_weights = normalized_weights.withColumn(
         "normalized_tf_idf",
         F.when(
@@ -297,16 +306,13 @@ def calculate_normalized_tfidf_matrix(
         )
     )
 
-    # Step 4: Get all document IDs
     document_ids = [
         row.document_id
         for row in documents_df.select("document_id")
-        .distinct()
         .orderBy("document_id")
         .collect()
     ]
 
-    # Step 5: Build the normalized TF-IDF matrix
     normalized_matrix = normalized_weights.groupBy(
         "term"
     ).pivot(
@@ -326,7 +332,6 @@ def calculate_tfidf_matrix(term_statistics, documents_df):
     document_ids = [
         row.document_id
         for row in documents_df.select("document_id")
-        .distinct()
         .orderBy("document_id")
         .collect()
     ]
